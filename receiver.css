@@ -33,7 +33,7 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 2.2vh;
-  transition: opacity .6s ease;
+  transition: opacity .6s ease, transform 9s ease-in-out;
 }
 #idle.hidden { opacity: 0; }
 #logo { width: 9vh; height: 9vh; border-radius: 22%; opacity: .92; }
@@ -124,7 +124,7 @@ html, body {
   color: rgba(255, 255, 255, .86);
   text-shadow: 0 0 .8vh rgba(0, 0, 0, .9), 0 .15vh .3vh rgba(0, 0, 0, .8);
   opacity: 0;
-  transition: opacity .5s ease;
+  transition: opacity .5s ease, transform 1.2s ease;
 }
 #info.shown { opacity: 1; }
 #info-place { font-size: 1.9vh; font-weight: 400; color: rgba(255, 255, 255, .7); }
@@ -170,3 +170,70 @@ html, body {
   white-space: nowrap;
 }
 #countdown.shown { opacity: 1; }
+
+/* ---------- vidéo en pause : le signe « pause » et le nom de l'application, en bas au centre */
+#paused {
+  position: absolute;
+  left: 50%;
+  bottom: 5vh;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 1.4vh;
+  padding: 1vh 2.4vh;
+  border-radius: 3vh;
+  background: rgba(0, 0, 0, .55);
+  color: rgba(255, 255, 255, .85);
+  font-size: 2.1vh;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity .4s ease;
+  white-space: nowrap;
+}
+#paused.shown { opacity: 1; }
+#paused-bars {
+  width: 1.6vh;
+  height: 2.2vh;
+  border-left: .55vh solid rgba(255, 255, 255, .9);
+  border-right: .55vh solid rgba(255, 255, 255, .9);
+  box-sizing: border-box;
+}
+
+/* ---------- protection de l'écran : image immobile depuis longtemps = assombrie, et qui bouge très lentement */
+#dim {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 5s ease;
+}
+#stage.saver #dim { opacity: .5; }
+#stage.saver .layer.shown, #stage.saver #video-box.shown { animation: drift 80s ease-in-out infinite alternate; }
+#stage.saver #paused, #stage.saver #clock, #stage.saver #info { animation: drift-ui 60s ease-in-out infinite alternate; }
+@keyframes drift {
+  from { transform: scale(1.04) translate(-1.4%, -1%); }
+  to { transform: scale(1.04) translate(1.4%, 1%); }
+}
+@keyframes drift-ui {
+  from { margin-bottom: 0; }
+  to { margin-bottom: 3vh; }
+}
+
+/* Lancement du lecteur : un petit rond de chargement sous le nom, effacé dès que le lecteur est prêt. */
+#idle-load {
+  width: 2.6vh;
+  height: 2.6vh;
+  border: .3vh solid rgba(255, 255, 255, .2);
+  border-top-color: rgba(255, 255, 255, .7);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  transition: opacity .5s ease;
+}
+#idle.ready #idle-load { opacity: 0; animation: none; }
+
+/* Version 5 : la date et le lieu, le temps de la vidéo et le rond de chargement sont au-dessus des photos (les couches des photos
+   prennent un rang 1 ou 2 pendant une transition : sans rang, ces éléments passaient dessous et ne se voyaient jamais). */
+#info, #clock, #spinner { z-index: 7; }

@@ -11,13 +11,13 @@
 (function () {
   'use strict';
 
-  var VERSION = 2;
+  var VERSION = 6;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
   var idle = $('idle'), veil = $('veil'), info = $('info'), infoDate = $('info-date'), infoPlace = $('info-place');
   var videoBox = $('video-box'), video = $('video'), spinner = $('spinner');
-  var countdown = $('countdown');
+  var countdown = $('countdown'), stage = $('stage'), paused = $('paused');
   var clock = $('clock'), clockFill = $('clock-fill'), clockText = $('clock-text');
   var layers = [$('layer-a'), $('layer-b')];
 
@@ -80,10 +80,53 @@
   }
 
   function setInfo(date, place, show) {
+    // Protection de l'écran : la date et le lieu changent un peu de place à chaque photo.
+    if ((date || '') !== infoDate.textContent || (place || '') !== infoPlace.textContent) {
+      info.style.transform = 'translate(' + (Math.random() * 1.6).toFixed(2) + 'vw,' + (-Math.random() * 2.2).toFixed(2) + 'vh)';
+    }
     infoDate.textContent = date || '';
     infoPlace.textContent = place || '';
     if (typeof show === 'boolean') showInfo = show;
     info.classList.toggle('shown', showInfo && !!(date || place));
+  }
+
+  // Ce qui est affiché en ce moment, pour un téléphone qui rejoint ou reprend la session : le genre, la date et le lieu (jamais un nom
+  // de fichier ni une adresse).
+  var now = { kind: '' };
+
+  function tellNow() {
+    broadcastAll({ type: 'now', kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
+  }
+
+  function broadcastAll(message) {
+    try { context.sendCustomMessage(NS, undefined, message); } catch (e) { /* plus aucun téléphone */ }
+  }
+
+  // Version 6 — **les téléphones qui comptent sont ceux qui parlent sur notre canal**, et qui ont donné signe de vie depuis peu. La
+  // liste du Chromecast contient aussi des connexions qui ne sont pas les nôtres (le téléviseur lui-même, Google Home…) : le 28/11,
+  // « 3 téléphones » pour un seul, et « Déconnecter » ne fermait plus le lecteur.
+  var ours = {};          // identifiant de connexion -> heure du dernier message sur notre canal
+  var OURS_MS = 70000;    // l'application envoie un signe de vie toutes les 20 secondes
+
+  function countSenders() {
+    var live = null;
+    try { live = {}; context.getSenders().forEach(function (s) { live[s.id] = true; }); } catch (e) { live = null; }
+    var n = 0, t = Date.now();
+    Object.keys(ours).forEach(function (id) {
+      if ((live && !live[id]) || t - ours[id] > OURS_MS) delete ours[id];
+      else n++;
+    });
+    return n;
+  }
+
+  function tellSenders() {
+    broadcastAll({ type: 'senders', n: countSenders(), ours: true });
+  }
+
+  // Le lecteur est-il vraiment à l'écran ? (Touche Accueil de la télécommande : il continue en arrière-plan, sans rien afficher.)
+  var cafVisible = true;
+  function isVisible() {
+    return cafVisible && document.visibilityState !== 'hidden';
   }
 
   function send(senderId, message) {
@@ -162,8 +205,12 @@
   function showPhoto(m, senderId) {
     var mine = ++serial;
     preload(m.next);
+    // Une photo longue à venir : le rond de chargement, après un court délai.
+    var slow = setTimeout(function () { if (mine === serial && !videoShown) spinner.classList.add('shown'); }, 700);
     load(m.url).then(function (img) {
+      clearTimeout(slow);
       if (mine !== serial) return;
+      spinner.classList.remove('shown');
       delete preloaded[m.url];
       stopVideo();
       stopAnimations();
@@ -189,6 +236,8 @@
       }
       hasPhoto = true;
       if (senderId) send(senderId, { type: 'ack', of: 'photo', transition: name, ms: ms });
+      now = { kind: 'photo', date: m.date, place: m.place, slide: !!m.slide };
+      tellNow();
       var end = running.length ? running[running.length - 1] : null;
       var finish = function () {
         if (mine !== serial) return;
@@ -198,7 +247,9 @@
       if (end && end.finished) end.finished.then(finish, function () {});
       else setTimeout(finish, ms + 30);
     }, function () {
+      clearTimeout(slow);
       if (mine !== serial) return;
+      spinner.classList.remove('shown');
       if (senderId) send(senderId, { type: 'photoError', url: m.url });
     });
   }
@@ -208,6 +259,7 @@
     stopAnimations();
     layers.forEach(function (l) { l.classList.remove('shown'); l.querySelector('img').removeAttribute('src'); });
     hasPhoto = false;
+    if (now.kind === 'photo') now = { kind: '' };
   }
 
   // ------------------------------------------------------------------ vidéo
@@ -236,7 +288,10 @@
     drawClock();
     clock.classList.add('shown');
     clearTimeout(clockTimer);
-    clockTimer = setTimeout(function () { clock.classList.remove('shown'); }, 4000);
+    clockTimer = setTimeout(function () {
+      // En pause, la position reste affichée.
+      if (!(videoShown && video.paused && !video.ended)) clock.classList.remove('shown');
+    }, 4000);
   }
 
   function stopVideo() {
@@ -244,6 +299,8 @@
     videoShown = false;
     videoBox.classList.remove('shown');
     clock.classList.remove('shown');
+    paused.classList.remove('shown');
+    if (now.kind === 'video') now = { kind: '' };
     spinner.classList.remove('shown');
     try { playerManager.stop(); } catch (e) { /* rien en lecture */ }
   }
@@ -258,15 +315,83 @@
     videoBox.classList.add('shown');
     spinner.classList.add('shown');
     setInfo(data.date, data.place, typeof data.info === 'boolean' ? data.info : undefined);
+    now = { kind: 'video', date: data.date, place: data.place, slide: false };
+    tellNow();
   }
 
-  video.addEventListener('playing', function () { spinner.classList.remove('shown'); flashClock(); });
+  video.addEventListener('playing', function () { spinner.classList.remove('shown'); paused.classList.remove('shown'); active(); flashClock(); });
   video.addEventListener('waiting', function () { if (videoShown) spinner.classList.add('shown'); });
-  video.addEventListener('pause', flashClock);
+  // En pause : le signe « pause », le nom de l'application et la position restent affichés (règles de Google Cast).
+  video.addEventListener('pause', function () {
+    if (!videoShown || video.ended) return;
+    active();
+    drawClock();
+    clearTimeout(clockTimer);
+    clock.classList.add('shown');
+    paused.classList.add('shown');
+  });
   video.addEventListener('seeking', flashClock);
   video.addEventListener('seeked', flashClock);
   video.addEventListener('timeupdate', function () { if (clock.classList.contains('shown')) drawClock(); });
-  video.addEventListener('ended', function () { clock.classList.remove('shown'); });
+  video.addEventListener('ended', function () { clock.classList.remove('shown'); paused.classList.remove('shown'); active(); });
+
+  // ------------------------------------------------------------------ protection de l'écran et inactivité
+  //
+  // Règles de Google Cast : rien de fixe trop longtemps à l'écran, et un lecteur qui ne sert plus se ferme.
+  //  - écran d'attente : le logo change de place toutes les 45 secondes ; après 5 minutes sans rien, le lecteur se ferme ;
+  //  - photo ou vidéo en pause, sans aucune commande : après 5 minutes, l'image s'assombrit et bouge très lentement ; après 20 minutes,
+  //    retour à l'écran d'attente (puis fermeture 5 minutes plus tard).
+  // Une vidéo en lecture ou un diaporama (chaque photo est une commande) ne sont jamais concernés.
+
+  var DRIFT_MS = 45000, SAVER_MS = 5 * 60000, STILL_MS = 20 * 60000, IDLE_MS = 5 * 60000;
+  var lastActive = Date.now();
+  var saver = false;
+
+  function active() {
+    lastActive = Date.now();
+    if (saver) { saver = false; stage.classList.remove('saver'); }
+  }
+
+  function broadcast(message) {
+    try { context.sendCustomMessage(NS, undefined, message); } catch (e) { /* plus aucun téléphone */ }
+  }
+
+  function toIdle() {
+    stopCountdown();
+    stopVideo();
+    clearPhotos();
+    setInfo('', '');
+    idle.classList.remove('hidden');
+    active();
+    now = { kind: '' };
+    tellNow();
+  }
+
+  function watch() {
+    if (videoShown && !video.paused && !video.ended) { active(); return; }
+    var still = Date.now() - lastActive;
+    if (hasPhoto || videoShown) {
+      if (still >= STILL_MS) {
+        toIdle();
+        broadcast({ type: 'idled', minutes: Math.round(STILL_MS / 60000) });
+      } else if (still >= SAVER_MS && !saver) {
+        saver = true;
+        stage.classList.add('saver');
+      }
+    } else if (still >= IDLE_MS) {
+      broadcast({ type: 'bye', reason: 'idle' });
+      setTimeout(function () {
+        try { context.stop(); } catch (e) { window.close(); }
+      }, 400);
+    }
+  }
+
+  function driftIdle() {
+    var x = (Math.random() * 56 - 28).toFixed(1), y = (Math.random() * 44 - 22).toFixed(1);
+    idle.style.transform = 'translate(' + x + 'vw,' + y + 'vh)';
+  }
+
+  setInterval(driftIdle, DRIFT_MS);
 
   // ------------------------------------------------------------------ compte à rebours (fin d'une vidéo)
   //
@@ -295,10 +420,95 @@
     }, 1000);
   }
 
+  // ------------------------------------------------------------------ télécommande du téléviseur (version 5)
+  //
+  // Boîtier Chromecast avec Google TV, téléviseurs avec Google TV ou Android TV intégré : quand l'appareil transmet les touches de sa
+  // télécommande à la page, elles commandent le lecteur. S'il n'en transmet aucune, rien ne change.
+  //   OK : pause ou reprise · gauche / droite : photo précédente / suivante (diaporama), ou −/+ 10 s (vidéo)
+  //   haut / bas : afficher / masquer la date et le lieu · Retour : arrêter et revenir à l'écran d'attente
+  // Les photos sont tenues par le téléphone : « précédent », « suivant », « lecture / pause » et « arrêter » lui sont demandés.
+  // Chaque touche est annoncée aux téléphones (pour leur journal), sans rien d'autre que son nom.
+
+  var KEY_NAMES = {
+    Enter: 'ok', ' ': 'ok', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    Backspace: 'back', Escape: 'back', GoBack: 'back', BrowserBack: 'back',
+    MediaPlayPause: 'playpause', MediaPlay: 'play', MediaPause: 'pause',
+    MediaTrackNext: 'next', MediaTrackPrevious: 'prev', MediaFastForward: 'forward', MediaRewind: 'rewind'
+  };
+  var KEY_CODES = {
+    13: 'ok', 32: 'ok', 37: 'left', 39: 'right', 38: 'up', 40: 'down', 8: 'back', 27: 'back', 461: 'back', 10009: 'back',
+    179: 'playpause', 415: 'play', 19: 'pause', 176: 'next', 177: 'prev', 417: 'forward', 412: 'rewind', 228: 'forward', 227: 'rewind'
+  };
+
+  function askPhones(cmd) {
+    broadcastAll({ type: 'remote', cmd: cmd, from: 'tv' });
+  }
+
+  function seekBy(seconds) {
+    var d = video.duration;
+    var t = Math.max(0, video.currentTime + seconds);
+    if (isFinite(d) && d > 0) t = Math.min(d, t);
+    try { playerManager.seek(t); } catch (e) { video.currentTime = t; }
+  }
+
+  function onKey(event) {
+    var name = KEY_NAMES[event.key] || KEY_CODES[event.keyCode];
+    if (!name) return;
+    active();
+    var did = '';
+    switch (name) {
+      case 'ok':
+        if (videoShown) {
+          if (video.paused) { try { playerManager.play(); } catch (e) { video.play(); } did = 'play'; }
+          else { try { playerManager.pause(); } catch (e) { video.pause(); } did = 'pause'; }
+        } else if (hasPhoto) { askPhones('toggle'); did = 'toggle'; }
+        break;
+      case 'playpause':
+      case 'play':
+      case 'pause':
+        // Pour une vidéo, la bibliothèque de Google traite elle-même ces touches : on ne les double pas.
+        if (!videoShown && hasPhoto) { askPhones('toggle'); did = 'toggle'; }
+        break;
+      case 'left':
+      case 'right':
+        if (videoShown) { seekBy(name === 'left' ? -10 : 10); did = name === 'left' ? '-10s' : '+10s'; }
+        else if (hasPhoto) { askPhones(name === 'left' ? 'prev' : 'next'); did = name === 'left' ? 'prev' : 'next'; }
+        break;
+      case 'prev':
+      case 'next':
+        if (hasPhoto || videoShown) { askPhones(name); did = name; }
+        break;
+      case 'rewind':
+      case 'forward':
+        if (videoShown) { seekBy(name === 'rewind' ? -10 : 10); did = name === 'rewind' ? '-10s' : '+10s'; }
+        break;
+      case 'up':
+      case 'down':
+        showInfo = name === 'up';
+        info.classList.toggle('shown', showInfo && !!(infoDate.textContent || infoPlace.textContent));
+        broadcastAll({ type: 'infoChanged', show: showInfo });
+        did = showInfo ? 'info-on' : 'info-off';
+        break;
+      case 'back':
+        // Sur l'écran d'attente, la touche est laissée au téléviseur (il quitte le lecteur).
+        if (hasPhoto || videoShown) { askPhones('stop'); toIdle(); did = 'idle'; }
+        break;
+    }
+    broadcastAll({ type: 'key', key: name, did: did });
+    if (did) { try { event.preventDefault(); } catch (e) { /* touche du système */ } }
+  }
+
+  document.addEventListener('keydown', onKey);
+
   // ------------------------------------------------------------------ messages du téléphone
 
   function onMessage(event) {
     var m = event.data || {};
+    active();
+    // Ce téléphone parle sur notre canal : c'est un téléphone D'Labox.
+    var known = countSenders();
+    if (event.senderId) ours[event.senderId] = Date.now();
+    if (countSenders() !== known) tellSenders();
     switch (m.type) {
       case 'photo':
         stopCountdown();
@@ -322,13 +532,28 @@
         preload(m.url);
         break;
       case 'clear':
+        stopCountdown();
         stopVideo();
         clearPhotos();
         setInfo('', '');
         idle.classList.remove('hidden');
         break;
       case 'hello':
-        send(event.senderId, { type: 'ready', version: VERSION });
+        send(event.senderId, { type: 'ready', version: VERSION, visible: isVisible(), kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
+        send(event.senderId, { type: 'senders', n: countSenders(), ours: true });
+        break;
+      case 'ping':
+        // Signe de vie du téléphone (toutes les 20 s) ; la réponse dit si le lecteur est toujours à l'écran.
+        send(event.senderId, { type: 'pong', visible: isVisible(), n: countSenders(), ours: true });
+        break;
+      case 'remote':
+        // Plusieurs téléphones : la commande d'un téléphone (précédent, suivant, lecture / pause) est passée aux autres ; celui qui
+        // tient la liste des photos l'exécute.
+        try {
+          context.getSenders().forEach(function (s) {
+            if (s.id !== event.senderId) send(s.id, { type: 'remote', cmd: String(m.cmd || '') });
+          });
+        } catch (e) { /* personne d'autre */ }
         break;
       case 'music':
         // Réservé à la musique de fond du diaporama (plus tard) : ignoré aujourd'hui.
@@ -340,7 +565,8 @@
 
   // ------------------------------------------------------------------ démarrage
 
-  if (!window.cast || !cast.framework) return; // page ouverte dans un navigateur ordinaire : seulement l'écran d'attente
+  // Page ouverte dans un navigateur ordinaire : seulement l'écran d'attente.
+  if (!window.cast || !cast.framework) { idle.classList.add('ready'); return; }
 
   context = cast.framework.CastReceiverContext.getInstance();
   playerManager = context.getPlayerManager();
@@ -349,21 +575,63 @@
   playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, function (request) {
     var data = (request.media && request.media.customData && request.media.customData.dlabox) || {};
     stopCountdown();
+    active();
     startVideo(data);
     return request;
   });
 
   context.addCustomMessageListener(NS, onMessage);
 
+  // Aucun journal sur le téléviseur : ni le lecteur ni la bibliothèque de Google n'y écrivent (aucune donnée personnelle possible).
+  try { context.setLoggerLevel(cast.framework.LoggerLevel.NONE); } catch (e) { /* ancienne bibliothèque */ }
+
+  setInterval(watch, 15000);
+
   // Plus aucun téléphone connecté : le lecteur se ferme, le téléviseur revient à son écran d'accueil.
+  var lonely = null;
   context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, function () {
-    if (context.getSenders().length === 0) window.close();
+    if (context.getSenders().length === 0) { window.close(); return; }
+    tellSenders();
+    // Il reste des connexions, mais plus aucun téléphone D'Labox : le lecteur se ferme après un court délai (une reconnexion l'annule).
+    if (countSenders() === 0 && !lonely) {
+      lonely = setTimeout(function () {
+        lonely = null;
+        if (countSenders() > 0) return;
+        try { context.stop(); } catch (e) { window.close(); }
+      }, 15000);
+    }
   });
+  // Un téléphone de plus : il se fera connaître par son premier message sur notre canal.
+  context.addEventListener(cast.framework.system.EventType.SENDER_CONNECTED, function () { tellSenders(); });
+
+  // Version 6 — le lecteur n'est plus à l'écran (touche Accueil, autre application lancée sur le téléviseur) : il se ferme proprement
+  // après un court délai, en prévenant les téléphones. Resté en arrière-plan, il recevait les photos sans jamais les afficher.
+  var hiddenTimer = null;
+  function onVisibility() {
+    if (isVisible()) { clearTimeout(hiddenTimer); hiddenTimer = null; return; }
+    if (hiddenTimer) return;
+    hiddenTimer = setTimeout(function () {
+      hiddenTimer = null;
+      if (isVisible()) return;
+      broadcastAll({ type: 'bye', reason: 'hidden' });
+      setTimeout(function () { try { context.stop(); } catch (e) { window.close(); } }, 400);
+    }, 8000);
+  }
+  document.addEventListener('visibilitychange', onVisibility);
+  try {
+    context.addEventListener(cast.framework.system.EventType.VISIBILITY_CHANGED, function (e) {
+      cafVisible = !(e && e.isVisible === false);
+      onVisibility();
+    });
+  } catch (e) { /* ancienne bibliothèque : l'état de la page suffit */ }
 
   var options = new cast.framework.CastReceiverOptions();
   options.customNamespaces = {};
   options.customNamespaces[NS] = cast.framework.system.MessageType.JSON;
   // Une photo affichée n'est pas une « lecture » pour le Chromecast : sans cela, il fermerait le lecteur au bout de quelques minutes.
+  // L'inactivité est gérée ici (voir « protection de l'écran et inactivité »).
   options.disableIdleTimeout = true;
+  // Pendant le lancement : le logo et un rond de chargement ; il s'efface quand le lecteur est prêt.
+  context.addEventListener(cast.framework.system.EventType.READY, function () { idle.classList.add('ready'); });
   context.start(options);
 })();
