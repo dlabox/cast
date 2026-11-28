@@ -11,12 +11,13 @@
 (function () {
   'use strict';
 
-  var VERSION = 1;
+  var VERSION = 2;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
   var idle = $('idle'), veil = $('veil'), info = $('info'), infoDate = $('info-date'), infoPlace = $('info-place');
   var videoBox = $('video-box'), video = $('video'), spinner = $('spinner');
+  var countdown = $('countdown');
   var clock = $('clock'), clockFill = $('clock-fill'), clockText = $('clock-text');
   var layers = [$('layer-a'), $('layer-b')];
 
@@ -187,6 +188,7 @@
         if (inn.kb.animate) inn.kb.animate([{ transform: k[0] }, { transform: k[1] }], { duration: ms + Math.max(1000, m.hold || 5000) + 2500, easing: 'linear', fill: 'forwards' });
       }
       hasPhoto = true;
+      if (senderId) send(senderId, { type: 'ack', of: 'photo', transition: name, ms: ms });
       var end = running.length ? running[running.length - 1] : null;
       var finish = function () {
         if (mine !== serial) return;
@@ -266,21 +268,55 @@
   video.addEventListener('timeupdate', function () { if (clock.classList.contains('shown')) drawClock(); });
   video.addEventListener('ended', function () { clock.classList.remove('shown'); });
 
+  // ------------------------------------------------------------------ compte à rebours (fin d'une vidéo)
+  //
+  // Le téléphone donne la durée et la phrase (dans la langue de l'application, avec « {s} » à la place des secondes) ; c'est lui qui
+  // déconnecte à la fin. Ici, on ne fait que l'écrire, discrètement, en bas de l'écran.
+
+  var countTimer = null;
+
+  function stopCountdown() {
+    clearInterval(countTimer);
+    countTimer = null;
+    countdown.classList.remove('shown');
+  }
+
+  function startCountdown(seconds, text) {
+    stopCountdown();
+    var left = Math.max(0, seconds | 0);
+    if (!left) return;
+    var draw = function () { countdown.textContent = String(text || '{s}').replace('{s}', left); };
+    draw();
+    countdown.classList.add('shown');
+    countTimer = setInterval(function () {
+      left--;
+      if (left <= 0) { stopCountdown(); return; }
+      draw();
+    }, 1000);
+  }
+
   // ------------------------------------------------------------------ messages du téléphone
 
   function onMessage(event) {
     var m = event.data || {};
     switch (m.type) {
       case 'photo':
+        stopCountdown();
         if (m.url) showPhoto(m, event.senderId);
+        break;
+      case 'countdown':
+        startCountdown(m.seconds, m.text);
+        send(event.senderId, { type: 'ack', of: 'countdown', seconds: m.seconds | 0 });
         break;
       case 'rotate':
         if (videoShown) setTurns(videoRot, m.turns || 0, false);
         else if (hasPhoto) setTurns(parts(layers[top]).rot, m.turns || 0, false);
+        send(event.senderId, { type: 'ack', of: 'rotate', turns: m.turns | 0 });
         break;
       case 'info':
         showInfo = !!m.show;
         info.classList.toggle('shown', showInfo && !!(infoDate.textContent || infoPlace.textContent));
+        send(event.senderId, { type: 'ack', of: 'info', show: showInfo });
         break;
       case 'preload':
         preload(m.url);
@@ -312,6 +348,7 @@
 
   playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, function (request) {
     var data = (request.media && request.media.customData && request.media.customData.dlabox) || {};
+    stopCountdown();
     startVideo(data);
     return request;
   });
